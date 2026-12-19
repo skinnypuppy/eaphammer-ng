@@ -50,12 +50,20 @@ SCREENS = {
     "Open Network + Captive Portal": {
         "run": "run",
         "fields": [
+            ("_h1", "-- radio --", ""),
             ("iface", "Interface", "wlan2"),
             ("essid", "ESSID to clone", "FreeWiFi"),
             ("channel", "Channel", "6"),
+            ("_h2", "-- portal --", ""),
             ("karma", "Karma (yes/no)", "yes"),
             ("responder", "Responder poisoning (yes/no)", "yes"),
             ("cloaking", "Cloaking (none/full/zeroes)", "none"),
+            ("_h3", "-- HTTPS portal (zero warnings) --", ""),
+            ("portal_domain", "Your real portal domain (blank=http only)", ""),
+            ("portal_cert", "Fullchain PEM (see: portal-cert subcommand)",
+             "~/tools/wifi/eaphammer-ng/certs/portal-fullchain.pem"),
+            ("portal_key", "Privkey PEM",
+             "~/tools/wifi/eaphammer-ng/certs/portal-privkey.pem"),
         ],
     },
     "PSK Rogue AP + Handshake Capture": {
