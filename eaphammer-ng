@@ -1332,14 +1332,18 @@ def cmd_scan(args):
              else -100, reverse=True)
 
     print("\n[+] Found %d access point(s):" % len(aps))
-    print("%-17s  %-5s  %-6s  %-12s  %-10s  %s" %
-          ("BSSID", "CH", "PWR", "ENCRYPTION", "AUTH", "ESSID"))
-    print("-" * 80)
+    print("%3s  %-17s  %-4s  %-4s  %-11s  %-9s  %3s  %s" %
+          ("#", "BSSID", "CH", "PWR", "ENCRYPTION", "AUTH", "STA", "ESSID"))
+    print("-" * 87)
+    sta_count = {}
+    for c in clients:
+        sta_count[c["bssid"]] = sta_count.get(c["bssid"], 0) + 1
     for i, ap in enumerate(aps[:args.limit]):
         enc = "%s/%s" % (ap["privacy"], ap["cipher"]) if ap["cipher"] else ap["privacy"]
-        print("%-17s  %-5s  %-6s  %-12s  %-10s  %s" % (
-            ap["bssid"], ap["channel"], ap["power"], enc[:12],
-            ap["auth"][:10], ap["essid"]))
+        essid = ap["essid"] or "<hidden>"
+        print("%3d  %-17s  %-4s  %-4s  %-11s  %-9s  %3s  %s" % (
+            i + 1, ap["bssid"], ap["channel"], ap["power"], enc[:11],
+            (ap["auth"] or "?")[:9], sta_count.get(ap["bssid"], 0), essid))
 
     # Save to loot for TUI selection
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")

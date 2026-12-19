@@ -226,9 +226,14 @@ YES_FLAGS = {"karma": "--karma", "loud": "--loud", "portal": "--portal",
 def load_state():
     if os.path.exists(CONF_PATH):
         try:
-            return json.load(open(CONF_PATH))
+            state = json.load(open(CONF_PATH))
         except Exception:
-            pass
+            return {}
+        # migrate defaults saved before the scan screen gained 5GHz support
+        scan = state.get("Scan & Select Target")
+        if isinstance(scan, dict) and scan.get("channels") == "1-13":
+            scan["channels"] = "1-14,36-64,100-144,149-177"
+        return state
     return {}
 
 
@@ -513,13 +518,10 @@ def scan_select_loop(stdscr, state):
     aps.sort(key=lambda x: int(x["power"])
              if x["power"].lstrip("-").isdigit() else -100, reverse=True)
 
-    # Show AP selection menu
-    items = []
-    for ap in aps[:30]:
-        enc = "%s/%s" % (ap["privacy"], ap["cipher"]) if ap["cipher"] else ap["privacy"]
-        items.append("[%s] %s  CH:%s  PWR:%s  %s" % (
-            ap["bssid"][:17], ap["essid"][:32], ap["channel"],
-            ap["power"], enc[:20]))
+    # clients associated to each AP
+    client_count = {}
+    for c in data.get("clients", []):
+        client_count[c.get("bssid", "")] = client_count.get(c.get("bssid", ""), 0) + 1
 
     # Target screen selection
     excluded = {"Scan & Select Target", "NTLM Relay Framework",
@@ -528,25 +530,54 @@ def scan_select_loop(stdscr, state):
                 "Extract Client Certs (EAP-TLS pcap)", "PMKID / Handshake Hunt"}
     target_screens = [k for k in SCREENS.keys() if k not in excluded]
 
+    def ap_row(num, ap):
+        essid = ap.get("essid", "") or "<hidden>"
+        enc = ap.get("privacy", "") or "?"
+        if ap.get("cipher"):
+            enc = "%s/%s" % (enc, ap["cipher"])
+        return "%3d  %-17s  %-4s  %-4s  %-11s  %-9s  %3s  %s" % (
+            num, ap.get("bssid", ""), ap.get("channel", ""),
+            ap.get("power", ""), enc[:11], (ap.get("auth", "") or "?")[:9],
+            client_count.get(ap.get("bssid", ""), 0), essid[:w - 80])
+
     sel_ap = 0
+    top = 0
     while True:
         stdscr.erase()
         h, w = stdscr.getmaxyx()
-        stdscr.addstr(0, 0, "SELECT TARGET AP (arrows/jk, Enter to choose, b=back):",
+        header = "%3s  %-17s  %-4s  %-4s  %-11s  %-9s  %3s  %s" % (
+            "#", "BSSID", "CH", "PWR", "ENCRYPTION", "AUTH", "STA", "ESSID")
+        stdscr.addstr(0, 0, header[:w - 1],
                       curses.color_pair(1) | curses.A_BOLD)
-        for i, item in enumerate(items):
-            attr = curses.color_pair(2) | curses.A_BOLD if i == sel_ap else curses.color_pair(3)
-            stdscr.addstr(min(i + 2, h - 3), 2, item[:w - 4], attr)
+        stdscr.addstr(1, 0, "-" * min(87, w - 1), curses.color_pair(6))
+        visible = h - 5
+        top = max(0, min(top, sel_ap - visible + 1))
+        top = min(top, max(0, len(aps) - visible))
+        for row, idx in enumerate(range(top, min(top + visible, len(aps)))):
+            attr = curses.color_pair(2) | curses.A_BOLD if idx == sel_ap \
+                else curses.color_pair(3)
+            stdscr.addstr(2 + row, 0, ap_row(idx + 1, aps[idx])[:w - 1], attr)
+        sel = aps[sel_ap]
+        status = "targets: %d   selected: %s (%s)   ch %s  %s clients" % (
+            len(aps), sel.get("essid") or "<hidden>", sel.get("bssid", ""),
+            sel.get("channel", "?"), client_count.get(sel.get("bssid", ""), 0))
+        stdscr.addstr(h - 2, 0, status[:w - 1], curses.A_DIM)
         stdscr.addstr(h - 1, 0,
-                      "arrows/j,k: select   enter: choose target screen   b: back",
-                      curses.A_DIM)
+                      "arrows/j,k: select   enter: choose attack   r: rescan"
+                      "   b: back"[:w - 1], curses.A_DIM)
         stdscr.refresh()
 
         k = stdscr.getch()
         if k in (curses.KEY_UP, ord('k')):
-            sel_ap = (sel_ap - 1) % len(items)
+            sel_ap = max(0, sel_ap - 1)
         elif k in (curses.KEY_DOWN, ord('j')):
-            sel_ap = (sel_ap + 1) % len(items)
+            sel_ap = min(len(aps) - 1, sel_ap + 1)
+        elif k in (curses.KEY_PPAGE,):
+            sel_ap = max(0, sel_ap - visible)
+        elif k in (curses.KEY_NPAGE,):
+            sel_ap = min(len(aps) - 1, sel_ap + visible)
+        elif k == ord('r'):
+            return scan_select_loop(stdscr, state)   # rescan
         elif k in (curses.KEY_ENTER, 10, 13):
             break
         elif k == ord('b') or k == 27:
