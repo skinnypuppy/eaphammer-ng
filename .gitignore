@@ -1,0 +1,8 @@
+# generated state - never commit
+certs/
+run/
+logs/
+loot/
+portal/
+__pycache__/
+*.pyc

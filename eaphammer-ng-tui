@@ -1,0 +1,693 @@
+#!/usr/bin/env python3
+"""
+eaphammer-ng-tui - interactive frontend for eaphammer-ng.
+
+Arrow keys / j,k to navigate, Enter to edit a field, [r] run, [s] save
+defaults, [b] back, [q] quit. Remembers your last settings. Shows the exact
+command line that will be executed before running.
+"""
+
+import curses
+import glob
+import json
+import os
+import signal
+import subprocess
+import sys
+
+NEW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "eaphammer-ng")
+CONF_PATH = os.path.expanduser("~/.eaphammer-ng-tui.json")
+
+TUI_BANNER = [
+    '                  _',
+    '  ___  __ _ _ __ | |__   __ _ _ __ ___  _ __ ___   ___ _ __      _ __   __ _',
+    " / _ \\/ _` | '_ \\| '_ \\ / _` | '_ ` _ \\| '_ ` _ \\ / _ \\ '__|____| '_ \\ / _` |",
+    '|  __/ (_| | |_) | | | | (_| | | | | | | | | | | |  __/ | |_____| | | | (_| |',
+    ' \\___|\\__,_| .__/|_| |_|\\__,_|_| |_| |_|_| |_| |_|\\___|_|       |_| |_|\\__, |',
+    '           |_|                                                         |___/',
+    '                                             WPA-Enterprise evil twin suite',
+]
+
+# each field: (key, label, default)
+SCREENS = {
+    "Evil Twin (WPA-EAP creds)": {
+        "run": "run",
+        "fields": [
+            ("iface", "Interface", "wlan2"),
+            ("essid", "ESSID to clone", "CorpWifi"),
+            ("channel", "Channel", "6"),
+            ("negotiate", "Negotiate (balanced/speed/weakest/gtc_downgrade)", "balanced"),
+            ("karma", "Karma (yes/no)", "no"),
+            ("loud", "Loud mode (yes/no)", "no"),
+            ("known_ssids", "Known SSIDs (space separated, optional)", ""),
+            ("cloaking", "Cloaking (none/full/zeroes)", "none"),
+            ("pmf", "PMF (disable/enable/require)", "disable"),
+            ("deauth_iface", "Deauth iface (2nd radio or same as AP)", ""),
+            ("deauth_bssid", "Real AP BSSID to deauth", ""),
+            ("deauth_count", "Deauth frames per client (0=continuous)", "0"),
+        ],
+    },
+    "Open Network + Captive Portal": {
+        "run": "run",
+        "fields": [
+            ("iface", "Interface", "wlan2"),
+            ("essid", "ESSID to clone", "FreeWiFi"),
+            ("channel", "Channel", "6"),
+            ("karma", "Karma (yes/no)", "yes"),
+            ("responder", "Responder poisoning (yes/no)", "yes"),
+            ("cloaking", "Cloaking (none/full/zeroes)", "none"),
+        ],
+    },
+    "PSK Rogue AP + Handshake Capture": {
+        "run": "run",
+        "fields": [
+            ("iface", "Interface", "wlan2"),
+            ("essid", "ESSID to clone", "HomeNet"),
+            ("channel", "Channel", "6"),
+            ("wpa_passphrase", "Passphrase for our AP", "changeme123"),
+            ("capture", "Capture handshakes (yes/no)", "yes"),
+        ],
+    },
+    "PMKID / Handshake Hunt": {
+        "run": "pmkid",
+        "fields": [
+            ("iface", "Interface (monitor-capable)", "wlan2"),
+            ("channel", "Channel", "6"),
+            ("band", "Band suffix (a=2.4G b=5G c=6G)", "a"),
+            ("timeout", "Capture seconds", "60"),
+            ("bpfc", "BPF filter file (optional)", ""),
+        ],
+    },
+    "EAP Password Spray": {
+        "run": "eap-spray",
+        "fields": [
+            ("iface", "Managed-mode interface", "wlan1"),
+            ("essid", "Target ESSID", "CorpWifi"),
+            ("bssid", "Target BSSID", "aa:bb:cc:dd:ee:ff"),
+            ("userlist", "Username list file",
+             "/usr/share/dict/seclists/Usernames/Names/names.txt"),
+            ("passwords", "Password list file", "/tmp/kilo/spray.txt"),
+            ("timeout", "Seconds per attempt", "8"),
+            ("lockout_delay", "Lockout guard sleep (0=off)", "0"),
+        ],
+    },
+    "PowerShell Payload": {
+        "run": "payload",
+        "fields": [
+            ("lhost", "Attacker host (serving exe)", "192.168.1.206"),
+            ("port", "HTTP port", "8080"),
+            ("exe", "Payload filename on lhost", "update.exe"),
+            ("trigger", "Trigger ('3am' or seconds)", "3am"),
+            ("delay", "Extra delay seconds", "0"),
+            ("out", "Output .ps1 path", os.path.expanduser("~/payload.ps1")),
+        ],
+    },
+    "Deauth Clients (kick off real AP)": {
+        "run": "deauth",
+        "fields": [
+            ("iface", "Interface (gets virtual monitor vif)", "wlan2"),
+            ("bssid", "Real AP BSSID", "aa:bb:cc:dd:ee:ff"),
+            ("stations", "Client MACs (space separated, optional)", ""),
+            ("channel", "Channel", "6"),
+            ("count", "Frames per client (0=continuous)", "0"),
+            ("restore_managed", "Remove monitor vif after (yes/no)", "yes"),
+        ],
+    },
+    "Crack Captured Hashes (asleap)": {
+        "run": "crack",
+        "fields": [
+            ("loot", "Loot file with hashes",
+             "~/tools/wifi/eaphammer-ng/loot/creds-latest.txt"),
+            ("wordlist", "Wordlist",
+             "/usr/share/dict/seclists/Passwords/Common-Credentials/10k-most-common.txt"),
+        ],
+    },
+    "Generate Certificates": {
+        "run": "certs",
+        "fields": [
+            ("cn", "Server cert CN", "auth.corp.local"),
+            ("org", "Organization", "Corp"),
+            ("dh", "Generate DH params, slow (yes/no)", "no"),
+            ("force", "Force regenerate (yes/no)", "no"),
+        ],
+    },
+    "Scan Real AP Certificate": {
+        "run": "cert-scan",
+        "fields": [
+            ("iface", "Managed-mode interface", "wlan1"),
+            ("essid", "Real target ESSID", "CorpWifi"),
+            ("bssid", "BSSID (optional)", ""),
+            ("timeout", "Probe seconds", "20"),
+        ],
+    },
+    "Harvest Identities (no creds)": {
+        "run": "idents",
+        "fields": [
+            ("iface", "Interface", "wlan2"),
+            ("essid", "ESSID to advertise", "CorpWifi"),
+            ("channel", "Channel", "6"),
+            ("loud", "Respond to any probe (yes/no)", "yes"),
+        ],
+    },
+    "Extract Client Certs (EAP-TLS pcap)": {
+        "run": "client-cert-scan",
+        "fields": [
+            ("pcap", "PCAP file with EAP-TLS auths",
+             os.path.expanduser("~/tools/wifi/eaphammer-ng/loot/handshake-latest.cap")),
+        ],
+    },
+    "EAP-TLS Rogue AP (capture client certs)": {
+        "run": "eap-tls-rogue",
+        "fields": [
+            ("iface", "Interface", "wlan2"),
+            ("essid", "ESSID to clone", "CorpWifi"),
+            ("channel", "Channel", "6"),
+            ("hw_mode", "HW mode (g/a)", "g"),
+            ("loud", "Loud mode (yes/no)", "no"),
+        ],
+    },
+    "Capture WPA3 SAE Handshakes": {
+        "run": "sae-capture",
+        "fields": [
+            ("iface", "Interface (monitor-capable)", "wlan2"),
+            ("channel", "Channel", "6"),
+            ("band", "Band suffix (a=2.4G b=5G c=6G)", "a"),
+            ("timeout", "Capture seconds", "60"),
+            ("bpfc", "BPF filter file (optional)", ""),
+        ],
+    },
+    "Dragonblood Offline Attack (WPA3)": {
+        "run": "dragonblood",
+        "fields": [
+            ("hash", "Hashcat 22001 file",
+             os.path.expanduser("~/tools/wifi/eaphammer-ng/loot/hc22001-latest.22001")),
+            ("wordlist", "Wordlist",
+             "/usr/share/dict/seclists/Passwords/Common-Credentials/10k-most-common.txt"),
+        ],
+    },
+    "NTLM Relay Framework": {
+        "run": "ntlm-relay",
+        "fields": [
+            ("loot", "Loot file with hashes",
+             os.path.expanduser("~/tools/wifi/eaphammer-ng/loot/creds-latest.txt")),
+            ("add", "Load creds from loot (yes/no)", "yes"),
+            ("targets", "Targets host:port:proto (space separated)", ""),
+            ("port", "Relay listen port", "445"),
+            ("generate_template", "Generate relay template to file (optional)", ""),
+        ],
+    },
+    "Scan & Select Target": {
+        "run": "scan",
+        "fields": [
+            ("_h1", "-- radio --", ""),
+            ("iface", "Interface (monitor-capable)", "wlan1"),
+            ("timeout", "Scan seconds", "15"),
+            ("_h2", "-- frequency --", ""),
+            ("channels", "Channels (blank=all hop band)", "1-14,36-64,100-144,149-177"),
+            ("band", "Band when hopping (all/2ghz/5ghz)", "all"),
+            ("_h3", "-- filters --", ""),
+            ("wpa_only", "WPA/WPA2/WPA3 only (yes/no)", "no"),
+            ("eap_only", "Enterprise 802.1X only (yes/no)", "no"),
+            ("open_only", "Open networks only (yes/no)", "no"),
+            ("_h4", "-- display --", ""),
+            ("limit", "Max results to show", "20"),
+        ],
+        "post_select": True,
+    },
+}
+
+YES_FLAGS = {"karma": "--karma", "loud": "--loud", "portal": "--portal",
+             "responder": "--responder", "capture": "--capture",
+             "dh": "--dh", "force": "--force", "restore_managed": "--restore-managed",
+             "add": "--add", "wpa_only": "--wpa-only", "eap_only": "--eap-only",
+             "open_only": "--open-only"}
+
+
+def load_state():
+    if os.path.exists(CONF_PATH):
+        try:
+            return json.load(open(CONF_PATH))
+        except Exception:
+            pass
+    return {}
+
+
+def save_state(state):
+    with open(CONF_PATH, "w") as fd:
+        json.dump(state, fd, indent=1)
+
+
+def build_args(screen_key, values):
+    sc = SCREENS[screen_key]
+    cmd = [sys.executable, NEW, sc["run"]]
+
+    def yes(k):
+        return str(values.get(k, "no")).strip().lower() in ("y", "yes", "1", "true")
+
+    for key, _label, _d in sc["fields"]:
+        v = str(values.get(key, "")).strip()
+        if not v or key.startswith("_"):
+            continue
+        if key in YES_FLAGS:
+            if yes(key):
+                cmd.append(YES_FLAGS[key])
+        elif key == "known_ssids":
+            cmd += ["--known-ssids"] + v.split()
+        elif key == "stations":
+            targets = v.split()
+            if targets:
+                cmd += ["-s"] + targets
+        elif key == "targets":
+            for t in v.split():
+                cmd += ["--targets", t]
+        elif key == "channel":
+            cmd += ["-c", v]
+        elif key == "essid":
+            cmd += ["-e", v]
+        elif key == "pcap":
+            cmd += ["-p", os.path.expanduser(v)]
+        elif key == "iface":
+            cmd += ["-i", v]
+        elif key in ("negotiate", "cloaking", "pmf", "band"):
+            cmd += ["--" + key, v]
+        elif key == "hw_mode":
+            cmd += ["--hw-mode", v]
+        else:
+            cmd += ["--" + key.replace("_", "-"), os.path.expanduser(v)]
+    return cmd
+
+
+def init_colors():
+    curses.start_color()
+    curses.use_default_colors()
+    curses.init_pair(1, curses.COLOR_CYAN, -1)     # title
+    curses.init_pair(2, curses.COLOR_YELLOW, -1)   # selection
+    curses.init_pair(3, curses.COLOR_GREEN, -1)    # labels / ok
+    curses.init_pair(4, curses.COLOR_RED, -1)      # errors
+    curses.init_pair(5, curses.COLOR_MAGENTA, -1)  # command preview
+    curses.init_pair(6, curses.COLOR_BLUE, -1)     # borders
+
+
+def draw_box(stdscr, y0, x0, y1, x1, title=None):
+    cp = curses.color_pair(6)
+    stdscr.addstr(y0, x0, "+" + "-" * (x1 - x0 - 2) + "+", cp)
+    for y in range(y0 + 1, y1):
+        stdscr.addstr(y, x0, "|", cp)
+        stdscr.addstr(y, x1 - 1, "|", cp)
+    stdscr.addstr(y1, x0, "+" + "-" * (x1 - x0 - 2) + "+", cp)
+    if title and x1 - x0 > len(title) + 8:
+        stdscr.addstr(y0, x0 + 2, " %s " % title,
+                      curses.color_pair(1) | curses.A_BOLD)
+
+
+def draw_menu(stdscr, title, items, sel):
+    stdscr.erase()
+    h, w = stdscr.getmaxyx()
+    for i, line in enumerate(TUI_BANNER):
+        stdscr.addstr(i, 0, line[:w - 1], curses.color_pair(1) | curses.A_BOLD)
+    y_off = len(TUI_BANNER) + 0
+    x0, y0, x1, y1 = 2, y_off + 1, min(w - 2, 64), y_off + 2 + len(items) + 1
+    draw_box(stdscr, y0, x0, min(y1, h - 1), x1, title)
+    for i, it in enumerate(items):
+        attr = (curses.color_pair(2) | curses.A_BOLD) if i == sel \
+            else curses.color_pair(3)
+        stdscr.addstr(min(y0 + 1 + i, h - 2), x0 + 3,
+                      ("  " + it)[:x1 - x0 - 5], attr)
+    bar = "arrows/j,k: select   enter: open   q: quit"
+    stdscr.addstr(h - 1, 0, bar[:w - 1], curses.A_DIM)
+    stdscr.refresh()
+
+
+def draw_form(stdscr, screen_key, values, sel, cmd=None, err=None, msg=None):
+    stdscr.erase()
+    h, w = stdscr.getmaxyx()
+    fields = SCREENS[screen_key]["fields"]
+    x0, y0 = 2, 1
+    x1 = min(w - 2, 96)
+    y1 = min(y0 + len(fields) + 8, h - 1)
+    draw_box(stdscr, y0, x0, y1, x1, screen_key)
+
+    for i, (key, label, _d) in enumerate(fields):
+        if key.startswith("_"):
+            stdscr.addstr(min(y0 + 1 + i, y1 - 1), x0 + 2,
+                          ("  %s " % label.strip("- ").upper())[:x1 - x0 - 4],
+                          curses.A_DIM | curses.A_BOLD)
+            continue
+        attr = (curses.color_pair(2) | curses.A_BOLD) if i == sel \
+            else curses.A_NORMAL
+        marker = "> " if i == sel else "  "
+        line = "%s%-40s: %s" % (marker, label[:38],
+                                str(values.get(key, ""))[:36])
+        stdscr.addstr(min(y0 + 1 + i, y1 - 1), x0 + 2, line[:x1 - x0 - 4], attr)
+
+    ry = min(y0 + len(fields) + 1, y1 - 1)
+    if cmd:
+        for j in range(0, len(cmd), 3):
+            chunk = " ".join(cmd[j:j + 3])
+            prefix = "cmd> " if j == 0 else "     "
+            stdscr.addstr(min(ry, y1 - 2), x0 + 3,
+                          (prefix + chunk)[:x1 - x0 - 8],
+                          curses.color_pair(5))
+            ry += 1
+
+    bar = "enter: edit   r: run   s: save defaults   b: back"
+    stdscr.addstr(h - 1, 0, bar[:w - 1], curses.A_DIM)
+    if err:
+        stdscr.addstr(h - 2, 2, err[:w - 3], curses.color_pair(4) | curses.A_BOLD)
+    elif msg:
+        stdscr.addstr(h - 2, 2, msg[:w - 3], curses.color_pair(3))
+    stdscr.refresh()
+
+
+def read_line(stdscr, y, x, width, initial=""):
+    """Custom single-line input: ESC/cancel aborts, Ctrl-U clears,
+    backspace edits. Returns None if cancelled."""
+    curses.noecho()
+    buf = list(initial)
+    pos = len(buf)
+    curses.curs_set(1)
+    while True:
+        stdscr.move(y, x)
+        stdscr.clrtoeol()
+        shown = "".join(buf)[:width]
+        stdscr.addstr(y, x, shown[:width - 1])
+        stdscr.move(y, x + min(pos, width - 1))
+        stdscr.refresh()
+        ch = stdscr.get_wch()
+        if ch in ("\x1b", chr(27)):         # ESC - cancel
+            curses.flushinp()
+            curses.curs_set(0)
+            return None
+        if ch in ("\n", "\r"):              # Enter - accept
+            curses.curs_set(0)
+            return "".join(buf).strip()
+        if ch in ("\x15",):                 # Ctrl-U - clear line
+            buf, pos = [], 0
+        elif ch in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+            if pos > 0:
+                del buf[pos - 1]
+                pos -= 1
+        elif ch == curses.KEY_LEFT:
+            pos = max(0, pos - 1)
+        elif ch == curses.KEY_RIGHT:
+            pos = min(len(buf), pos + 1)
+        elif ch == curses.KEY_DC:
+            if pos < len(buf):
+                del buf[pos]
+        elif ch == curses.KEY_HOME:
+            pos = 0
+        elif ch == curses.KEY_END:
+            pos = len(buf)
+        elif isinstance(ch, str) and ch.isprintable():
+            buf.insert(pos, ch)
+            pos += 1
+            if pos > width - 1:
+                pos = width - 1
+
+
+def edit_value(stdscr, screen_key, idx, values):
+    key, label, default = SCREENS[screen_key]["fields"][idx]
+    if key.startswith("_"):
+        return
+    h, w = stdscr.getmaxyx()
+    prompt = "%s  (esc=cancel, enter=ok)> " % label[:max(w - 40, 20)]
+    stdscr.addstr(h - 3, 2, prompt[:w - 4], curses.color_pair(3))
+    cur = str(values.get(key, default))
+    val = read_line(stdscr, h - 3, min(2 + len(prompt), w - 2),
+                    max(w - 6 - len(prompt), 10), cur)
+    if val is not None:
+        values[key] = val if val else cur
+
+
+def prefill_from_scan(target_screen, ap):
+    """Return field values prefilled from scan result AP dict."""
+    mapping = {
+        "Evil Twin (WPA-EAP creds)": {
+            "essid": ap.get("essid", ""),
+            "channel": ap.get("channel", "6"),
+            "deauth_bssid": ap.get("bssid", ""),
+        },
+        "Open Network + Captive Portal": {
+            "essid": ap.get("essid", ""),
+            "channel": ap.get("channel", "6"),
+            "deauth_bssid": ap.get("bssid", ""),
+        },
+        "PSK Rogue AP + Handshake Capture": {
+            "essid": ap.get("essid", ""),
+            "channel": ap.get("channel", "6"),
+        },
+        "EAP Password Spray": {
+            "essid": ap.get("essid", ""),
+            "bssid": ap.get("bssid", ""),
+            "channel": ap.get("channel", "6"),
+        },
+        "Scan Real AP Certificate": {
+            "essid": ap.get("essid", ""),
+            "bssid": ap.get("bssid", ""),
+        },
+        "Harvest Identities (no creds)": {
+            "essid": ap.get("essid", ""),
+            "channel": ap.get("channel", "6"),
+        },
+        "EAP-TLS Rogue AP (capture client certs)": {
+            "essid": ap.get("essid", ""),
+            "channel": ap.get("channel", "6"),
+        },
+        "Capture WPA3 SAE Handshakes": {
+            "channel": ap.get("channel", "6"),
+        },
+        "Deauth Clients (kick off real AP)": {
+            "bssid": ap.get("bssid", ""),
+            "channel": ap.get("channel", "6"),
+        },
+    }
+    return mapping.get(target_screen, {})
+
+
+def scan_select_loop(stdscr, state):
+    """Run scan, show results, let user pick target and screen to prefill."""
+    # Get scan parameters from state
+    scan_values = dict(state.get("Scan & Select Target", {}))
+    for _k, _l, d in SCREENS["Scan & Select Target"]["fields"]:
+        scan_values.setdefault(_k, d)
+
+    # Build and run scan command
+    cmd = build_args("Scan & Select Target", scan_values)
+    curses.endwin()
+    print("[*] Running scan: %s\n" % " ".join(cmd))
+
+    # Run scan and capture output
+    LOOT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "loot")
+
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True)
+    output, _ = proc.communicate()
+    print(output)
+
+    # Find latest scan JSON
+    scans = sorted(glob.glob(os.path.join(LOOT_DIR, "scan-*.json")))
+    if not scans:
+        print("\n[!] No scan results found. Press enter...")
+        input()
+        stdscr.refresh()
+        return
+
+    latest = scans[-1]
+    try:
+        with open(latest) as fd:
+            data = json.load(fd)
+    except Exception as e:
+        print("\n[!] Failed to parse scan results: %s. Press enter..." % e)
+        input()
+        stdscr.refresh()
+        return
+
+    aps = data.get("aps", [])
+    if not aps:
+        print("\n[!] No access points found. Press enter...")
+        input()
+        stdscr.refresh()
+        return
+
+    # Sort by signal strength
+    aps.sort(key=lambda x: int(x["power"])
+             if x["power"].lstrip("-").isdigit() else -100, reverse=True)
+
+    # Show AP selection menu
+    items = []
+    for ap in aps[:30]:
+        enc = "%s/%s" % (ap["privacy"], ap["cipher"]) if ap["cipher"] else ap["privacy"]
+        items.append("[%s] %s  CH:%s  PWR:%s  %s" % (
+            ap["bssid"][:17], ap["essid"][:32], ap["channel"],
+            ap["power"], enc[:20]))
+
+    # Target screen selection
+    excluded = {"Scan & Select Target", "NTLM Relay Framework",
+                "Crack Captured Hashes (asleap)", "Generate Certificates",
+                "PowerShell Payload", "Dragonblood Offline Attack (WPA3)",
+                "Extract Client Certs (EAP-TLS pcap)", "PMKID / Handshake Hunt"}
+    target_screens = [k for k in SCREENS.keys() if k not in excluded]
+
+    sel_ap = 0
+    while True:
+        stdscr.erase()
+        h, w = stdscr.getmaxyx()
+        stdscr.addstr(0, 0, "SELECT TARGET AP (arrows/jk, Enter to choose, b=back):",
+                      curses.color_pair(1) | curses.A_BOLD)
+        for i, item in enumerate(items):
+            attr = curses.color_pair(2) | curses.A_BOLD if i == sel_ap else curses.color_pair(3)
+            stdscr.addstr(min(i + 2, h - 3), 2, item[:w - 4], attr)
+        stdscr.addstr(h - 1, 0,
+                      "arrows/j,k: select   enter: choose target screen   b: back",
+                      curses.A_DIM)
+        stdscr.refresh()
+
+        k = stdscr.getch()
+        if k in (curses.KEY_UP, ord('k')):
+            sel_ap = (sel_ap - 1) % len(items)
+        elif k in (curses.KEY_DOWN, ord('j')):
+            sel_ap = (sel_ap + 1) % len(items)
+        elif k in (curses.KEY_ENTER, 10, 13):
+            break
+        elif k == ord('b') or k == 27:
+            return
+
+    selected_ap = aps[sel_ap]
+
+    # Target screen selection
+    sel_screen = 0
+    while True:
+        stdscr.erase()
+        h, w = stdscr.getmaxyx()
+        stdscr.addstr(0, 0,
+                      "SELECT ATTACK SCREEN FOR %s (%s):" %
+                      (selected_ap["essid"], selected_ap["bssid"]),
+                      curses.color_pair(1) | curses.A_BOLD)
+        for i, screen in enumerate(target_screens):
+            attr = curses.color_pair(2) | curses.A_BOLD if i == sel_screen else curses.color_pair(3)
+            stdscr.addstr(min(i + 2, h - 3), 2, "  %s" % screen[:w - 4], attr)
+        stdscr.addstr(h - 1, 0,
+                      "arrows/j,k: select   enter: prefill & open   b: back",
+                      curses.A_DIM)
+        stdscr.refresh()
+
+        k = stdscr.getch()
+        if k in (curses.KEY_UP, ord('k')):
+            sel_screen = (sel_screen - 1) % len(target_screens)
+        elif k in (curses.KEY_DOWN, ord('j')):
+            sel_screen = (sel_screen + 1) % len(target_screens)
+        elif k in (curses.KEY_ENTER, 10, 13):
+            break
+        elif k == ord('b') or k == 27:
+            return
+
+    target_screen = target_screens[sel_screen]
+
+    # Prefill values
+    prefill = prefill_from_scan(target_screen, selected_ap)
+    if prefill:
+        # Update state for target screen
+        if target_screen not in state:
+            state[target_screen] = {}
+        state[target_screen].update(prefill)
+        save_state(state)
+        print("\n[+] Prefilled %s with: %s" % (target_screen, prefill))
+        print("[+] Opening %s screen..." % target_screen)
+        input("Press enter to continue...")
+        stdscr.refresh()
+        # Open the target screen
+        form_loop(stdscr, target_screen, state)
+    else:
+        print("\n[!] No prefill mapping for %s" % target_screen)
+        input("Press enter...")
+        stdscr.refresh()
+
+
+def run_screen(stdscr, cmd):
+    curses.endwin()
+    print("[*] %s\n" % " ".join(cmd))
+    proc = subprocess.Popen(cmd)
+    try:
+        proc.wait()
+    except KeyboardInterrupt:
+        proc.send_signal(signal.SIGINT)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    print("\n[*] done (rc=%s). press enter..." % proc.returncode)
+    input()
+    stdscr.refresh()
+
+
+def menu_loop(stdscr, title, items):
+    sel = 0
+    while True:
+        draw_menu(stdscr, title, items + (["Back"] if title != "eaphammer-ng" else []),
+                  sel)
+        k = stdscr.getch()
+        n = len(items) + (1 if title != "eaphammer-ng" else 0)
+        if k in (curses.KEY_UP, ord('k')):
+            sel = (sel - 1) % n
+        elif k in (curses.KEY_DOWN, ord('j')):
+            sel = (sel + 1) % n
+        elif k in (curses.KEY_ENTER, 10, 13):
+            return sel
+        elif k == ord('q'):
+            return -1
+
+
+def form_loop(stdscr, screen_key, state):
+    values = dict(state.get(screen_key, {}))
+    for _k, _l, d in SCREENS[screen_key]["fields"]:
+        values.setdefault(_k, d)
+    fields = SCREENS[screen_key]["fields"]
+    editable = [i for i, (k, _l, _d) in enumerate(fields)
+                if not k.startswith("_")]
+    sel = editable[0]
+    err = msg = None
+    has_post_select = SCREENS[screen_key].get("post_select", False)
+    while True:
+        cmd = build_args(screen_key, values)
+        draw_form(stdscr, screen_key, values, sel, cmd, err, msg)
+        err = msg = None
+        k = stdscr.getch()
+        if k in (curses.KEY_UP, ord('k')):
+            pos = editable.index(sel)
+            sel = editable[(pos - 1) % len(editable)]
+        elif k in (curses.KEY_DOWN, ord('j')):
+            pos = editable.index(sel)
+            sel = editable[(pos + 1) % len(editable)]
+        elif k in (curses.KEY_ENTER, 10, 13):
+            edit_value(stdscr, screen_key, sel, values)
+            state[screen_key] = values
+            save_state(state)
+        elif k == ord('r'):
+            state[screen_key] = values
+            save_state(state)
+            if has_post_select:
+                scan_select_loop(stdscr, state)
+            else:
+                run_screen(stdscr, cmd)
+        elif k == ord('s'):
+            state[screen_key] = values
+            save_state(state)
+            msg = "defaults saved"
+        elif k == ord('b') or k == 27:
+            return
+
+
+def main(stdscr):
+    curses.curs_set(0)
+    stdscr.keypad(True)
+    init_colors()
+    state = load_state()
+    while True:
+        sel = menu_loop(stdscr, "main menu", list(SCREENS.keys()))
+        if sel < 0 or sel >= len(SCREENS):
+            break
+        form_loop(stdscr, list(SCREENS.keys())[sel], state)
+
+
+if __name__ == "__main__":
+    curses.wrapper(main)
