@@ -1,0 +1,23 @@
+line-length = 110
+target-version = "py310"
+
+[lint]
+select = ["E", "F", "W", "B", "SIM", "PL", "RUF"]
+ignore = [
+    "UP031",   # printf-style formatting used deliberately throughout
+    "UP032",   # ditto - f-string conversion churn not wanted
+    "SIM115",  # open() without context: log tails run for process lifetime
+    "BLE001",  # blind except is intentional in cleanup/signal paths
+    "PLW1510", # subprocess check=False is intentional for best-effort cmds
+    "PLR0912", # many branches OK in attack command functions
+    "PLR0913", # many args OK
+    "PLR0915", # many statements OK
+    "PLR0917", # positional arg count - internal APIs
+    "PLR2004", # magic values common in protocol parsing
+    "RUF005",  # [a] + list() is fine and matches existing style
+    "SIM105",  # try/except/pass clearer than contextlib.suppress here
+    "PLC0415", # lazy imports (glob/json) deliberate in helpers
+]
+
+[lint.per-file-ignores]
+"eaphammer-ng-tui" = ["E501"]

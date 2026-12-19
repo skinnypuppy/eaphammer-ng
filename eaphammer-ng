@@ -879,7 +879,7 @@ def cmd_cert_scan(args):
             try:
                 if "CTRL-EVENT-EAP-PEER-CERT" in open(log, errors="replace").read():
                     time.sleep(2)   # let the chain finish logging
-                    break  # noqa: hit flag dropped - loop exit is the signal
+                    break  # hit flag dropped - loop exit is the signal
             except OSError:
                 pass
     except KeyboardInterrupt:
@@ -1214,8 +1214,8 @@ def parse_airodump_csv(csv_path):
     clients = []
     section = None
     with open(csv_path, "r", errors="replace") as fd:
-        for line in fd:
-            line = line.strip()
+        for raw in fd:
+            line = raw.strip()
             if not line:
                 continue
             if line.startswith("BSSID, First time seen, Last time seen"):
@@ -1228,7 +1228,7 @@ def parse_airodump_csv(csv_path):
                 parts = [p.strip() for p in line.split(",")]
                 if len(parts) >= 14:
                     bssid = parts[0]
-                    if bssid == "BSSID" or bssid == "(not associated)":
+                    if bssid in ("BSSID", "(not associated)"):
                         continue
                     aps.append({
                         "bssid": parts[0],

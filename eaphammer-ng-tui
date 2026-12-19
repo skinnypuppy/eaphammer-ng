@@ -405,9 +405,7 @@ def read_line(stdscr, y, x, width, initial=""):
             pos = len(buf)
         elif isinstance(ch, str) and ch.isprintable():
             buf.insert(pos, ch)
-            pos += 1
-            if pos > width - 1:
-                pos = width - 1
+            pos = min(pos + 1, width - 1)
 
 
 def edit_value(stdscr, screen_key, idx, values):
@@ -528,7 +526,7 @@ def scan_select_loop(stdscr, state):
                 "Crack Captured Hashes (asleap)", "Generate Certificates",
                 "PowerShell Payload", "Dragonblood Offline Attack (WPA3)",
                 "Extract Client Certs (EAP-TLS pcap)", "PMKID / Handshake Hunt"}
-    target_screens = [k for k in SCREENS.keys() if k not in excluded]
+    target_screens = [k for k in SCREENS if k not in excluded]
 
     def ap_row(num, ap):
         essid = ap.get("essid", "") or "<hidden>"
