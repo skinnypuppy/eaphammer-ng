@@ -14,6 +14,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 
 NEW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "eaphammer-ng")
 CONF_PATH = os.path.expanduser("~/.eaphammer-ng-tui.json")
@@ -55,6 +56,7 @@ SCREENS = {
             ("essid", "ESSID to clone", "FreeWiFi"),
             ("channel", "Channel", "6"),
             ("_h2", "-- portal --", ""),
+            ("portal", "Captive portal (yes/no)", "yes"),
             ("karma", "Karma (yes/no)", "yes"),
             ("responder", "Responder poisoning (yes/no)", "yes"),
             ("cloaking", "Cloaking (none/full/zeroes)", "none"),
@@ -94,7 +96,7 @@ SCREENS = {
             ("bssid", "Target BSSID", "aa:bb:cc:dd:ee:ff"),
             ("userlist", "Username list file",
              "/usr/share/dict/seclists/Usernames/Names/names.txt"),
-            ("passwords", "Password list file", "/tmp/kilo/spray.txt"),
+            ("passwords", "Password list file", os.path.join(tempfile.gettempdir(), "eaphammer-ng", "spray.txt")),
             ("timeout", "Seconds per attempt", "8"),
             ("lockout_delay", "Lockout guard sleep (0=off)", "0"),
         ],

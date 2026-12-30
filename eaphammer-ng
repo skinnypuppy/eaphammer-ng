@@ -16,6 +16,7 @@ import re
 import signal
 import ssl
 import subprocess
+import tempfile
 import sys
 import threading
 import time
@@ -24,6 +25,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+TMP_DIR = os.path.join(tempfile.gettempdir(), "eaphammer-ng")
 CERTS_DIR = os.path.join(ROOT, "certs")
 RUN_DIR = os.path.join(ROOT, "run")
 LOOT_DIR = os.path.join(ROOT, "loot")
@@ -48,7 +50,7 @@ HCXPCAPNGTOOL_BIN = "/usr/bin/hcxpcapngtool"
 PORTAL_NET = "10.87.0.1"
 PORTAL_MASK = "255.255.255.0"
 
-for d in (CERTS_DIR, RUN_DIR, LOOT_DIR, LOG_DIR, PORTAL_DIR):
+for d in (CERTS_DIR, RUN_DIR, LOOT_DIR, LOG_DIR, TMP_DIR):
     os.makedirs(d, exist_ok=True)
 
 # ---------------------------------------------------------------------------
@@ -57,11 +59,11 @@ for d in (CERTS_DIR, RUN_DIR, LOOT_DIR, LOG_DIR, PORTAL_DIR):
 
 CREATED_MONS = set()    # monitor VIFs we created ("mon-wlan2", ...)
 AP_IFACES = set()       # physical ifaces we flipped to __ap mode
-TEMP_PATTERNS = [       # our temp files in /tmp/kilo
-    "/tmp/kilo/wpa-certscan-*",
-    "/tmp/kilo/wpa-spray-*",
-    "/tmp/kilo/wpa_ctrl_*",
-    "/tmp/kilo/scan-*",
+TEMP_PATTERNS = [       # our temp files in TMP_DIR
+    "wpa-certscan-*",
+    "wpa-spray-*",
+    "wpa_ctrl_*",
+    "scan-*",
 ]
 
 
@@ -82,14 +84,14 @@ def cleanup_all():
     import glob
     removed = []
     for pat in TEMP_PATTERNS:
-        for f in glob.glob(pat):
+        for f in glob.glob(os.path.join(TMP_DIR, pat)):
             try:
                 os.remove(f)
                 removed.append(f)
             except OSError:
                 pass
     if removed:
-        print("[*] cleanup: removed %d temp file(s) from /tmp/kilo" % len(removed))
+        print("[*] cleanup: removed %d temp file(s) from %s" % (len(removed), TMP_DIR))
 
 
 atexit.register(cleanup_all)
@@ -672,7 +674,7 @@ def convert_pcap(pcap_path, ts):
 # cert-scan subcommand: capture and analyze the real AP's RADIUS server cert
 # ---------------------------------------------------------------------------
 
-CERT_PROBE_CONF = """ctrl_interface=/tmp/kilo/wpa_ctrl_certscan_{rand}
+CERT_PROBE_CONF = """ctrl_interface={tmp_dir}/wpa_ctrl_certscan_{rand}
 mac_addr=0
 preassoc_mac_addr=0
 network={{
@@ -898,12 +900,13 @@ def cmd_cert_scan(args):
     ca = ensure_probe_ca()
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     rand = os.urandom(4).hex()
-    conf = "/tmp/kilo/wpa-certscan-%s.conf" % rand
+    conf = os.path.join(TMP_DIR, "wpa-certscan-%s.conf" % rand)
     bssid_line = "bssid=%s" % args.bssid if args.bssid else ""
     with open(conf, "w") as fd:
         fd.write(CERT_PROBE_CONF.format(
-            rand=rand, essid=args.essid, bssid_line=bssid_line, ca=ca))
-    log = "/tmp/kilo/wpa-certscan-%s.log" % rand
+            tmp_dir=TMP_DIR, rand=rand, essid=args.essid, ca=ca,
+            bssid_line=bssid_line))
+    log = os.path.join(TMP_DIR, "wpa-certscan-%s.log" % rand)
 
     run(["ip", "link", "set", "dev", args.iface, "up"])
     # low txpower avoids self-blocking when testing against a nearby AP of
@@ -1183,7 +1186,7 @@ def cmd_payload(args):
 # eap-spray subcommand
 # ---------------------------------------------------------------------------
 
-WPA_SUPP_TEMPLATE = """ctrl_interface=/tmp/kilo/wpa_ctrl_{rand}
+WPA_SUPP_TEMPLATE = """ctrl_interface={tmp_dir}/wpa_ctrl_{rand}
 network={{
     ssid="{essid}"
     bssid={bssid}
@@ -1210,12 +1213,13 @@ def cmd_eap_spray(args):
     for pw in passwords:
         for user in users:
             rand = os.urandom(4).hex()
-            conf = "/tmp/kilo/wpa-spray-%s.conf" % rand
+            conf = os.path.join(TMP_DIR, "wpa-spray-%s.conf" % rand)
             with open(conf, "w") as fd:
                 fd.write(WPA_SUPP_TEMPLATE.format(
-                    rand=rand, essid=args.essid, bssid=args.bssid,
-                    user=user, password=pw.replace('"', '\\"')))
-            log = "/tmp/kilo/wpa-spray-%s.log" % rand
+                    tmp_dir=TMP_DIR, rand=rand, essid=args.essid,
+                    bssid=args.bssid, user=user,
+                    password=pw.replace('"', '\\"')))
+            log = os.path.join(TMP_DIR, "wpa-spray-%s.log" % rand)
             logfd = open(log, "w")
             p = subprocess.Popen(["/usr/sbin/wpa_supplicant", "-i", args.iface,
                                   "-c", conf, "-dd"], stdout=logfd, stderr=subprocess.STDOUT)
@@ -1322,7 +1326,7 @@ def cmd_scan(args):
         print("[*] using monitor interface %s" % iface)
 
     # Run airodump-ng with CSV output
-    prefix = "/tmp/kilo/scan-%s" % os.urandom(4).hex()
+    prefix = os.path.join(TMP_DIR, "scan-%s" % os.urandom(4).hex())
     csv_file = prefix + "-01.csv"
 
     cmd = [AIRODUMP_BIN, "--write", prefix, "--output-format", "csv",
