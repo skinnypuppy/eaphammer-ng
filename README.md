@@ -111,7 +111,7 @@ eaphammer-ng-tui
 |---|---|
 | `certs` | generate the CA/server certs used by the rogue AP |
 | `cert-scan` | probe the real AP and dump its RADIUS certificate chain |
-| `run` | main attack: rogue AP (EAP / open+portal / PSK) + credential capture |
+| `run` | main attack: rogue AP (EAP / open+portal / PSK) + credential capture; `--dhcp` keeps PSK/EAP victims attached |
 | `idents` | harvest EAP identities (usernames) without creds capture |
 | `pmkid` | PMKID/handshake capture on PSK networks via hcxdumptool |
 | `sae-capture` | WPA3-SAE handshake capture (hcxdumptool) |
@@ -127,6 +127,36 @@ eaphammer-ng-tui
 
 Captured material lands in `loot/`, raw logs in `logs/`, generated configs
 in `run/` — all three are gitignored, as are `certs/` and any keys.
+
+## Capture notes (what hcxpcapngtool needs)
+
+`--capture` records EAPOL **plus our AP's beacons and probe responses** -
+hcxpcapngtool refuses to write a hash unless it sees a beacon mapping the
+BSSID to an ESSID, so an EAPOL-only capture yields nothing. The capture is
+packet-buffered (`tcpdump -U`) so the file is usable even after a hard kill.
+
+## Verified
+
+Live end-to-end test on Gentoo/Pentoo against a real victim device
+(Android phone) over the air, radios: MediaTek mt7925u (AP + monitor VIF
+simultaneously) and a second USB card for scanning:
+
+- rogue AP boots in all three auth modes; MANA WPE engaged for
+  `--auth wpa-eap --negotiate gtc_downgrade` (PEAP v1 + GTC preset)
+- open + captive portal: phone associated, obtained a DHCP lease, the
+  portal rendered and **submitted credentials were captured to loot**
+  (username, password, UA, IP)
+- WPA2-PSK rogue AP: the phone's 4-way handshake was captured by a
+  **monitor VIF running on the same radio as the AP**, converted with
+  hcxpcapngtool to hashcat `-m 22000` (ESSID embedded), and hashcat
+  recovered the known-good passphrase from a wordlist with decoys
+- OTA verification: the AP's beacons were confirmed from the second
+  radio at -15 dBm using `eaphammer-ng scan` itself
+- cleanup: monitor VIFs, dnsmasq, portal server and interface state are
+  restored on every exit path (SIGINT/SIGTERM verified)
+- warning added after live testing: NetworkManager managing the attack
+  interface tears the AP down mid-attack (`run` detects and warns);
+  set `nmcli dev set <iface> managed no`
 
 ## Legal
 
