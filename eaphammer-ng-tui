@@ -75,6 +75,7 @@ SCREENS = {
             ("essid", "ESSID to clone", "HomeNet"),
             ("channel", "Channel", "6"),
             ("wpa_passphrase", "Passphrase for our AP", "changeme123"),
+            ("dhcp", "DHCP for victims (yes/no)", "yes"),
             ("capture", "Capture handshakes (yes/no)", "yes"),
         ],
     },
@@ -227,6 +228,7 @@ SCREENS = {
 }
 
 YES_FLAGS = {"karma": "--karma", "loud": "--loud", "portal": "--portal",
+             "dhcp": "--dhcp",
              "responder": "--responder", "capture": "--capture",
              "dh": "--dh", "force": "--force", "restore_managed": "--restore-managed",
              "add": "--add", "wpa_only": "--wpa-only", "eap_only": "--eap-only",
